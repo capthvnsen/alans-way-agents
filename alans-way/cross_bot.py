@@ -35,9 +35,14 @@ IMPORT_MARKER = "[Cross-bot ask]"
 
 def receiving_routes():
     """Read launch-gateway routing policy, restoring the caller's profile scope."""
-    from hermes_constants import (get_routing_process_hermes_home,
-                                  set_hermes_home_override, reset_hermes_home_override)
-    from hermes_cli.config import load_config_readonly
+    try:
+        from hermes_constants import (get_routing_process_hermes_home,
+                                      set_hermes_home_override, reset_hermes_home_override)
+        from hermes_cli.config import load_config_readonly
+    except ImportError as error:
+        # ValueError so error_text() shows this sentence instead of a bare "ImportError".
+        raise ValueError(f"cross-bot routing needs Hermes internals this Hermes version does not have ({error}); "
+                         "update the Open Alan plugin") from None
     token = set_hermes_home_override(get_routing_process_hermes_home())
     try:
         config = load_config_readonly()

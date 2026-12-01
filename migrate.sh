@@ -189,7 +189,7 @@ REMOTE_ARCHIVE="$REMOTE_PARENT/$(basename "$ARCHIVE")"
 # command uses the same %q quoting model as every other call here, and a
 # dead stream removes the partial (token-bearing) file itself because die
 # would fire before the unpack's EXIT trap could.
-ssh "$TO" "$(printf 'mkdir -p %q && cat > %q || { rm -f %q; exit 1; }' \
+ssh "$TO" "$(printf 'umask 077 && mkdir -p %q && cat > %q || { rm -f %q; exit 1; }' \
     "$REMOTE_PARENT" "$REMOTE_ARCHIVE" "$REMOTE_ARCHIVE")" \
     <"$ARCHIVE" || die "could not copy the archive to $TO"
 
