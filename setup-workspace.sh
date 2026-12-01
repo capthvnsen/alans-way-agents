@@ -500,7 +500,15 @@ if result != original:
             backup += "x"
         shutil.copy2(path, backup)
         print("setup-workspace: backup: " + backup)
-    open(path, "w", encoding="utf-8", newline="").write(result)
+    # Write beside the file, then rename: an interrupted run never leaves a truncated config.
+    tmp = path + ".tmp-" + str(os.getpid())
+    with open(tmp, "w", encoding="utf-8", newline="") as handle:
+        handle.write(result)
+        handle.flush()
+        os.fsync(handle.fileno())
+    if os.path.exists(path):
+        shutil.copymode(path, tmp)
+    os.replace(tmp, path)
 PY
 
 echo "setup-workspace: wrote managed workspace_browser block to $CONFIG"

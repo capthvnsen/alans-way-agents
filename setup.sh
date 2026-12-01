@@ -317,7 +317,10 @@ write_if_changed() {
   WROTE=0
   if [ -f "$1" ] && [ "$(cat "$1")" = "$_new" ]; then return 0; fi
   if [ -f "$1" ] && [ -n "${2:-}" ]; then cp "$1" "$1.bak"; fi
-  printf '%s\n' "$_new" > "$1" || return 1
+  # Write beside the file, then rename: an interrupted run never leaves a truncated file.
+  printf '%s\n' "$_new" > "$1.tmp.$$" || { rm -f "$1.tmp.$$"; return 1; }
+  if [ -f "$1" ]; then chmod "$(stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1")" "$1.tmp.$$" 2>/dev/null || true; fi
+  mv -f "$1.tmp.$$" "$1" || { rm -f "$1.tmp.$$"; return 1; }
   WROTE=1
 }
 
@@ -494,7 +497,7 @@ GW_SUP_STOP="drain it first (supervisorctl signal USR1 <program>, wait for its p
 # -p=X, -pX, --profile X and --profile=X — else "default".
 argv_profile() {
   _next=""
-  for _a in $@; do
+  for _a in "$@"; do
     if [ -n "$_next" ]; then printf '%s' "$_a"; return 0; fi
     case "$_a" in
       -p|--profile) _next=1;;
