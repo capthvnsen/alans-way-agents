@@ -79,6 +79,20 @@ _UNFOCUSED = ("does not have keyboard focus", "not on the current screen")
 _MANAGED = {"node", "npm", "npx", "uv", "uvx"}
 
 
+def _hermes_resolve_stdio():
+    """Hermes' internal stdio-command resolver, in either of its homes.
+
+    Resolving a launcher the way Hermes resolves an mcp_servers stdio command has no public plugin API
+    (NousResearch/hermes-agent#156905, alans-way-agents#169): the helper lives in tools.mcp_tool_config before
+    the tools/ cleanup reaches a release, and in tools.mcp.config after it. Raise ImportError when neither
+    exists, as the old single import did, so callers fall back to a PATH lookup."""
+    try:
+        from tools.mcp.config import _resolve_stdio_command
+    except ImportError:
+        from tools.mcp_tool_config import _resolve_stdio_command
+    return _resolve_stdio_command
+
+
 def _router_block():
     try:
         from hermes_cli.config import load_config_readonly
@@ -102,8 +116,7 @@ def _launch(block, *, spawn=True):
     command = os.path.expanduser(str(block["command"]).strip())
     try:
         if spawn or re.sub(r"\.(cmd|exe)$", "", command, flags=re.I) not in _MANAGED:
-            from tools.mcp_tool_config import _resolve_stdio_command
-            command, env = _resolve_stdio_command(command, env)
+            command, env = _hermes_resolve_stdio()(command, env)
         elif not _managed_present(command, env):
             raise RuntimeError(f"{command!r} is not installed and Hermes cannot provide it")
     except ImportError:

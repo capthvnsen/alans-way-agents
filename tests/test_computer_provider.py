@@ -530,6 +530,46 @@ class StaticTests(unittest.TestCase):
             _, env = mod._launch({"command": sys.executable})
         self.assertEqual(env["HERMES_HOME"], "/tmp/hermes/profiles/test")
 
+    def test_the_stdio_resolver_is_found_in_its_old_and_new_home(self):
+        # tools.mcp_tool_config moves to tools.mcp.config in the Hermes tools/
+        # cleanup (#169); the provider must resolve the launcher through
+        # whichever home the running Hermes has, and fall back to a PATH lookup
+        # when neither exists.
+        import types
+        spec = importlib.util.spec_from_file_location("alans_way_computer_resolve", PLUGIN / "__init__.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        def fake_home(new_style):
+            tools = types.ModuleType("tools")
+            tools.__path__ = []
+            resolver = mock.Mock(return_value=("/resolved/node", {"PATH": "/x"}))
+            if new_style:
+                mcp = types.ModuleType("tools.mcp")
+                mcp.__path__ = []
+                config = types.ModuleType("tools.mcp.config")
+                config._resolve_stdio_command = resolver
+                return {"tools": tools, "tools.mcp": mcp, "tools.mcp.config": config}, resolver
+            old = types.ModuleType("tools.mcp_tool_config")
+            old._resolve_stdio_command = resolver
+            return {"tools": tools, "tools.mcp_tool_config": old}, resolver
+
+        for new_style in (False, True):
+            with self.subTest(home="tools.mcp.config" if new_style else "tools.mcp_tool_config"):
+                modules, resolver = fake_home(new_style)
+                with mock.patch.dict(sys.modules, modules):
+                    resolved = mod._hermes_resolve_stdio()
+                self.assertIs(resolved, resolver)
+
+        with mock.patch.dict(sys.modules, {"tools": None, "tools.mcp": None, "tools.mcp.config": None,
+                                           "tools.mcp_tool_config": None}):
+            with self.assertRaises(ImportError):
+                mod._hermes_resolve_stdio()
+            # and _launch still falls back to resolving the command on PATH
+            with mock.patch.dict(os.environ, {"PATH": os.environ["PATH"]}, clear=True):
+                argv, _ = mod._launch({"command": sys.executable, "args": []})
+            self.assertEqual(argv[0], sys.executable)
+
     def test_catalog_draft_pins_docs_to_the_sha_and_lists_known_issues(self):
         entry = (ROOT / "docs/catalog/alans-way-computer.yaml").read_text()
         self.assertRegex(entry, r"(?m)^sha: (0{40}|[0-9a-f]{40})$")

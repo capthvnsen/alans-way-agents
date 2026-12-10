@@ -32,5 +32,5 @@ Full text: the plugin README's Disclosures section at the pin.
 
 ## Checks at the pin
 
-- `hermes plugins validate --install-deps alans-way-computer`: `<paste result>` (expected warning: private import `tools.mcp_tool_config._resolve_stdio_command`).
+- `hermes plugins validate --install-deps alans-way-computer`: `<paste result>` (expected warning: private import `_resolve_stdio_command` (`tools.mcp_tool_config` / `tools.mcp.config`)).
 - Unmodified scanner `08165d58931841cee713468ae89032af7c57060a`: SAFE, 2 MEDIUM (`python_subprocess` at `__init__.py:190` and `:951`).
