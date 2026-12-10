@@ -3653,9 +3653,9 @@ class LiveGatewayRefusalTests(unittest.TestCase):
         ]
         fake(self.bin_dir, "hermes", "\n".join(lines) + "\n")
 
-    def run_setup(self, **env):
+    def run_setup(self, *flags, **env):
         return run("--skip-browser", "--skip-services", "--non-interactive",
-                   "--hermes-home", str(self.home),
+                   "--hermes-home", str(self.home), *flags,
                    env=env_for(self.root, self.bin_dir, self.home, **env),
                    check=False)
 
@@ -3671,7 +3671,7 @@ class LiveGatewayRefusalTests(unittest.TestCase):
         self.live_gate('grep "^main-gateway " "%s" | grep -q " RUNNING "'
                        % (self.root / "supervisor.state"),
                        extra_log=self.supervisor_log)
-        result = self.run_setup()
+        result = self.run_setup("--retry-refused-plugin-ops")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         calls = read_log(self.supervisor_log)
         self.assertEqual(calls.count("plugins install --force file://"), 2, calls)
@@ -3700,7 +3700,7 @@ class LiveGatewayRefusalTests(unittest.TestCase):
         self.live_gate('grep "^main-gateway " "%s" | grep -q " RUNNING "'
                        % (self.root / "supervisor.state"),
                        retry_fails=True, extra_log=self.supervisor_log)
-        result = self.run_setup()
+        result = self.run_setup("--retry-refused-plugin-ops")
         calls = read_log(self.supervisor_log)
         self.assertIn("stop main-gateway", calls)
         self.assertIn("start main-gateway", calls)
@@ -3723,7 +3723,7 @@ class LiveGatewayRefusalTests(unittest.TestCase):
              '  start) echo running > "%s";;\n'
              'esac\nexit 0\n' % (self.log, state, state, state, state))
         self.live_gate('[ "$(cat "%s" 2>/dev/null)" = running ]' % state)
-        result = self.run_setup(ALANS_WAY_MISSING="supervisorctl")
+        result = self.run_setup("--retry-refused-plugin-ops", ALANS_WAY_MISSING="supervisorctl")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         calls = read_log(self.log)
         retry = calls.rindex("plugins install --force file://")
@@ -3748,7 +3748,7 @@ class LiveGatewayRefusalTests(unittest.TestCase):
              '        echo "%s" >&2; exit 1;;\n'
              '    esac;;\n'
              'esac\nexit 0\n' % (self.log, gwstate, gwstate, gwstate, self.REFUSAL))
-        result = self.run_setup(ALANS_WAY_MISSING="systemctl supervisorctl")
+        result = self.run_setup("--retry-refused-plugin-ops", ALANS_WAY_MISSING="systemctl supervisorctl")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         calls = read_log(self.log)
         retry = calls.rindex("plugins install --force file://")
@@ -3782,7 +3782,7 @@ class LiveGatewayRefusalTests(unittest.TestCase):
              '  tone) [ -e "%(root)s/installed-$prof" ] || { echo "unknown command: tone" >&2; exit 2; };;\n'
              'esac\nexit 0\n' % {"log": self.log, "root": self.root, "refusal": self.REFUSAL})
         result = run("--tone", "default", "--skip-browser", "--skip-services", "--non-interactive",
-                     "--hermes-home", str(self.home),
+                     "--retry-refused-plugin-ops", "--hermes-home", str(self.home),
                      env=env_for(self.root, self.bin_dir, self.home, ALANS_WAY_MISSING="systemctl supervisorctl"),
                      check=False)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -3826,7 +3826,7 @@ class LiveGatewayRefusalTests(unittest.TestCase):
              '        echo "%s" >&2; exit 1;;\n'
              '    esac;;\n'
              'esac\nexit 0\n' % (self.log, gwstate, gwstate, gwstate, self.REFUSAL))
-        result = self.run_setup(ALANS_WAY_MISSING="supervisorctl")
+        result = self.run_setup("--retry-refused-plugin-ops", ALANS_WAY_MISSING="supervisorctl")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         calls = read_log(self.log)
         retry = calls.rindex("plugins install --force file://")
@@ -3870,7 +3870,7 @@ class LiveGatewayRefusalTests(unittest.TestCase):
              '        echo "%s" >&2; exit 1;;\n'
              '    esac;;\n'
              'esac\nexit 0\n' % (self.log, gwstate, gwstate, gwstate, self.REFUSAL))
-        result = self.run_setup(ALANS_WAY_MISSING="supervisorctl")
+        result = self.run_setup("--retry-refused-plugin-ops", ALANS_WAY_MISSING="supervisorctl")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         calls = read_log(self.log)
         retry = calls.rindex("plugins install --force file://")
@@ -3915,7 +3915,7 @@ class LiveGatewayRefusalTests(unittest.TestCase):
              '        echo "%s" >&2; exit 1;;\n'
              '    esac;;\n'
              'esac\nexit 0\n' % (self.log, gwstate, gwstate, gwstate, self.REFUSAL))
-        result = self.run_setup(ALANS_WAY_SUPERVISOR_CONF_DIR=str(confd))
+        result = self.run_setup("--retry-refused-plugin-ops", ALANS_WAY_SUPERVISOR_CONF_DIR=str(confd))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         calls = read_log(self.log)
         retry = calls.rindex("plugins install --force file://")
@@ -3947,7 +3947,7 @@ exit 0
         fake(self.bin_dir, "ps",
              'case "$*" in *771*) echo "hermes gateway run --no-supervise";; esac\n')
         self.live_gate('grep "^main-gateway " "%s" | grep -q " RUNNING "' % state_file)
-        result = self.run_setup(ALANS_WAY_DRAIN_WAIT="2")
+        result = self.run_setup("--retry-refused-plugin-ops", ALANS_WAY_DRAIN_WAIT="2")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         sup = read_log(supervisor_log)
         self.assertIn("signal USR1 main-gateway", sup)
@@ -3984,7 +3984,7 @@ exit 0
              % (self.log, self.supervisor_log, self.root / "supervisor.state",
                 self.REFUSAL, cfg, cfg))
         fake(self.bin_dir, "fake-python", "exit 0\n")
-        result = self.run_setup(HERMES_PYTHON=str(self.bin_dir / "fake-python"))
+        result = self.run_setup("--retry-refused-plugin-ops", HERMES_PYTHON=str(self.bin_dir / "fake-python"))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         calls = read_log(self.supervisor_log)
         retry = calls.rindex("hermes -p default plugins install alans-way-computer")
@@ -3993,6 +3993,32 @@ exit 0
         self.assertLess(calls.index("start main-gateway"), select)
         self.assertIn("computer use runs through alans-way-computer", result.stdout)
         self.assertEqual(cfg.read_text().strip(), "alans-way-computer")
+
+
+    def test_without_the_opt_in_a_refusal_is_reported_and_never_stops_the_gateway(self):
+        """Stopping a live gateway cuts every chat on it, so the drain-stop
+        retry only runs when the caller passes --retry-refused-plugin-ops.
+        Default: the refused op is named with the manual fix and the run
+        exits non-zero."""
+        self.supervised_gateway()
+        self.live_gate('grep "^main-gateway " "%s" | grep -q " RUNNING "'
+                       % (self.root / "supervisor.state"),
+                       extra_log=self.supervisor_log)
+        result = self.run_setup()
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("--retry-refused-plugin-ops", result.stdout)
+        self.assertIn("gateway stop", result.stdout)
+        self.assertIn("plugins install", result.stdout)
+        sup = read_log(self.supervisor_log)
+        self.assertNotIn("stop main-gateway", sup)
+        self.assertNotIn("signal", sup)
+        calls = read_log(self.log)
+        self.assertEqual(calls.count("plugins install --force file://"), 1, calls)
+
+    def test_without_the_opt_in_a_run_with_nothing_refused_still_passes(self):
+        result = self.run_setup()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("plugin updated", result.stdout)
 
 
 class CdpPortTests(unittest.TestCase):

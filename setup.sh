@@ -27,7 +27,7 @@ MAC_SSH_SET=0 HOST_OS_SET=0
 MAC_KEY="" MAC_HOST_KEY="" DESKTOP_DIR="" REPO_REF="" DESKTOP_REF=""
 ONLY_PROFILE=0
 DEFER_BOT=0
-SKIP_BROWSER=0 SKIP_SERVICES=0 SKIP_PLUGIN=0 KEEP_BROWSER=0 KEEP_COMPUTER=0 ALLOW_DESKTOP=0 DO_BIND=0 DO_RESTART=0 NON_INTERACTIVE=0 VERIFY=0 DEV_PLUGIN=0
+SKIP_BROWSER=0 SKIP_SERVICES=0 SKIP_PLUGIN=0 KEEP_BROWSER=0 KEEP_COMPUTER=0 ALLOW_DESKTOP=0 DO_BIND=0 DO_RESTART=0 NON_INTERACTIVE=0 VERIFY=0 DEV_PLUGIN=0 RETRY_REFUSED=0
 CDP_PORT_FLAG=""
 MIN_HERMES="0.21.5"
 
@@ -58,6 +58,7 @@ while [ $# -gt 0 ]; do
     --tone) TONE="$2"; shift 2;;
     --timezone) TIMEZONE="$2"; shift 2;;
     --restart) DO_RESTART=1; shift;;
+    --retry-refused-plugin-ops) RETRY_REFUSED=1; shift;;
     --non-interactive) NON_INTERACTIVE=1; shift;;
     --defer-bot) DEFER_BOT=1; shift;;
     --verify) VERIFY=1; shift;;
@@ -83,6 +84,10 @@ setup.sh: Alan's Way Plugin bootstrap for the Hermes gateway host (usually a VPS
                    or Hermes' own; applies to every profile setup configures
   --timezone IANA  your local zone for check-in hours, e.g. Europe/Berlin
   --restart        restart the gateway last, detached, once setup has finished
+  --retry-refused-plugin-ops  if Hermes refuses a plugin change because a profile's
+                   gateway is live, drain-stop that gateway, replay the change and
+                   start the gateway again. Without this flag refused changes are
+                   reported for a manual restart and setup exits non-zero.
   --verify         check an existing install without changing anything
   --config FILE    edit this Hermes config.yaml instead of the profile's
   --hermes-home D  Hermes home directory (default: ~/.hermes)
@@ -676,6 +681,20 @@ start_profile_gateway() {
 # gateway. A run with nothing refused changes nothing here.
 retry_refused_plugin_ops() {
   [ -n "$REFUSED_OPS" ] || return 0
+  if [ "$RETRY_REFUSED" != 1 ]; then
+    # Stopping a profile's gateway cuts every live chat on it, so the retry is
+    # opt-in. Default: say exactly which changes need a stopped gateway and
+    # fail the run non-zero.
+    while IFS= read -r _line; do
+      [ -n "$_line" ] || continue
+      eval "set -- $_line"
+      _prof="$1"; shift
+      bad "Hermes refused 'hermes -p $_prof $*' because that profile's gateway is live. Stop it, apply the change, and start it again (hermes -p $_prof gateway stop; hermes -p $_prof $*; hermes -p $_prof gateway start) — or re-run setup with --retry-refused-plugin-ops to let setup do it."
+    done <<EOF
+$REFUSED_OPS
+EOF
+    return 0
+  fi
   _profs=""
   while IFS= read -r _line; do
     [ -n "$_line" ] || continue
