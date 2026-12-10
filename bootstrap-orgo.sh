@@ -28,7 +28,9 @@ WAIT_PAIRED_INTERVAL="${ALAN_WAIT_PAIRED_INTERVAL:-5}"
 WAIT_PAIRED_TIMEOUT="${ALAN_WAIT_PAIRED_TIMEOUT:-600}"
 LOGIN_URL_RE='https://login\.tailscale\.com/a/[A-Za-z0-9]+'
 
-CALLBACK="" SECRET="" ID="" REPO_REF="main"
+# The secret read from the environment never shows in ps; --secret on argv
+# does for as long as bootstrap runs, so the env var is the preferred way in.
+CALLBACK="" SECRET="${ALAN_BOOTSTRAP_SECRET:-}" ID="" REPO_REF="main"
 DRY_RUN=0 WAIT_PAIRED=0
 CURRENT_STEP="init"
 
@@ -38,7 +40,8 @@ usage: bootstrap-orgo.sh [--callback URL] [--secret S] [--id ID]
        [--hermes-home DIR] [--repo-ref REF] [--dry-run] [--wait-paired]
 
   --callback URL   POST {"id","secret","url"} with the Tailscale login URL
-  --secret S       callback shared secret
+  --secret S       callback shared secret; visible in the process list while
+                   bootstrap runs — prefer the ALAN_BOOTSTRAP_SECRET env var
   --id ID          computer id; the tailnet hostname becomes alan-<id>
   --hermes-home    Hermes home directory (default $HERMES_HOME or ~/.hermes)
   --repo-ref REF   alans-way-agents ref for setup.sh (default main)
@@ -613,9 +616,9 @@ capture_login_url() {
     log "tailscale login URL: $url"
     if [ -n "$CALLBACK" ]; then
         local payload
-        payload="$(python3 - "$ID" "$SECRET" "$url" <<'PY'
-import json, sys
-print(json.dumps({"id": sys.argv[1], "secret": sys.argv[2], "url": sys.argv[3]}))
+        payload="$(SECRET="$SECRET" python3 - "$ID" "$url" <<'PY'
+import json, os, sys
+print(json.dumps({"id": sys.argv[1], "secret": os.environ["SECRET"], "url": sys.argv[2]}))
 PY
 )"
         # The payload carries the provisioning secret — send it on stdin so
@@ -669,6 +672,11 @@ wait_paired() {
 main() {
     if [ "$DRY_RUN" = 0 ]; then
         mkdir -p "$STATE_DIR" "$BIN_DIR" "$SUPERVISOR_CONF_DIR"
+        chmod 700 "$STATE_DIR" 2>/dev/null || true
+        # The log records installer output on a multi-user machine; create it
+        # private instead of inheriting the caller's umask.
+        [ -e "$LOG_FILE" ] || : >"$LOG_FILE"
+        chmod 600 "$LOG_FILE"
     fi
     if [ "$WAIT_PAIRED" = 1 ]; then
         wait_paired

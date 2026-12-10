@@ -199,6 +199,44 @@ class InstallStepTests(unittest.TestCase):
             bootlog = (directory / "state" / "bootstrap.log").read_text(encoding="utf-8")
             self.assertNotIn("s3cret", bootlog)
 
+    def test_the_bootstrap_log_is_private_even_under_a_permissive_umask(self):
+        """The log records installer output on a shared machine; it must not
+        inherit the caller's umask."""
+        with tempfile.TemporaryDirectory() as d:
+            directory = Path(d)
+            env, log, stub_bin = fixture(directory)
+            curl_stub(stub_bin)
+            tailscale_stub(stub_bin, url="https://login.tailscale.com/a/abc123")
+            result = run(env=env)
+            self.assertEqual(result.returncode, 0)
+            mode = (directory / "state" / "bootstrap.log").stat().st_mode & 0o777
+            self.assertEqual(mode, 0o600, oct(mode))
+
+    def test_the_secret_can_arrive_by_environment_instead_of_argv(self):
+        with tempfile.TemporaryDirectory() as d:
+            directory = Path(d)
+            env, log, stub_bin = fixture(directory)
+            env["ALAN_BOOTSTRAP_SECRET"] = "env-s3cret"
+            curl_stub(stub_bin)
+            tailscale_stub(stub_bin, url="https://login.tailscale.com/a/abc123")
+            result = run(
+                "--callback", "https://example.test/api/computer/tailscale-url",
+                "--id", "c-42",
+                env=env,
+            )
+            self.assertEqual(result.returncode, 0)
+            body = Path(str(log) + ".body").read_text(encoding="utf-8")
+            self.assertIn("env-s3cret", body)
+            self.assertNotIn("env-s3cret", log.read_text(encoding="utf-8"))
+
+    def test_the_secret_never_rides_a_child_processes_argv(self):
+        """ps shows argv for as long as a child runs: the payload build reads
+        the secret from the child's environment, never from its arguments."""
+        script = SCRIPT.read_text(encoding="utf-8")
+        offenders = [line.strip() for line in script.splitlines()
+                     if '"$SECRET"' in line and 'SECRET="$SECRET"' not in line]
+        self.assertEqual(offenders, [])
+
     def test_login_url_printed_after_a_delay_on_stdout(self):
         with tempfile.TemporaryDirectory() as d:
             directory = Path(d)
