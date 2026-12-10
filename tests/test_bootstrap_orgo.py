@@ -57,6 +57,7 @@ def fixture(directory: Path):
         "PATH": os.pathsep.join([str(stub_bin), "/usr/bin", "/bin", "/usr/sbin", "/sbin"]),
         "STUB_LOG": str(log),
     })
+    installer_pins(env, stub_bin)
     stub(stub_bin, "supervisorctl", 'echo "supervisorctl $*" >> "$STUB_LOG"\n')
     stub(stub_bin, "tailscaled", 'echo "tailscaled $*" >> "$STUB_LOG"\n')
     # The real pkill is host-wide and kills concurrent test runs' tailscale stubs.
@@ -74,12 +75,62 @@ chmod 755 "$SSHD_BIN"
     return env, log, stub_bin
 
 
+def _b64(text):
+    import base64
+    return base64.b64encode(text.encode()).decode()
+
+
+# What the pinned installers' bytes are in the stub world: the hermes one
+# drops a logging shim on PATH the way the real install does, the tailscale
+# one is a no-op. bootstrap verifies their sha256 before running them, so the
+# fixture computes the pins from these bytes.
+HERMES_INSTALLER = """#!/bin/sh
+echo "hermes-installer $*" >> "$STUB_LOG"
+cat > "__STUB_BIN__/hermes" <<'EOF'
+#!/bin/sh
+echo "hermes $*" >> "$STUB_LOG"
+EOF
+chmod +x "__STUB_BIN__/hermes"
+"""
+TAILSCALE_INSTALLER = """#!/bin/sh
+echo "tailscale-installer TAILSCALE_VERSION=$TAILSCALE_VERSION" >> "$STUB_LOG"
+cat > "__STUB_BIN__/tailscale" <<'EOF'
+#!/bin/sh
+case "$1" in
+  status) printf '{"BackendState":"NeedsLogin"}\\n';;
+  up) echo "https://login.tailscale.com/a/pinned" >&2;;
+esac
+exit 0
+EOF
+chmod +x "__STUB_BIN__/tailscale"
+"""
+SETUP_SH_SCRIPT = 'echo "setup.sh: $*" >> "$STUB_LOG"\n'
+
+
+def installer_pins(env, stub_bin):
+    import hashlib
+    env["ALAN_HERMES_INSTALL_SHA256"] = hashlib.sha256(
+        HERMES_INSTALLER.replace("__STUB_BIN__", str(stub_bin)).encode()).hexdigest()
+    env["ALAN_TAILSCALE_INSTALL_SHA256"] = hashlib.sha256(
+        TAILSCALE_INSTALLER.replace("__STUB_BIN__", str(stub_bin)).encode()).hexdigest()
+
+
 def curl_stub(stub_bin: Path, fail_on=""):
-    """A curl that plays both installers: it prints a no-op script for the
-    `| bash` pipe and lands the side effects a real install would."""
+    """A curl that plays the pinned installers: with -o it writes the payload
+    to the file (bootstrap fetches before verifying), without it the bytes go
+    to stdout for the `| bash` pipe."""
     fail_case = f'*{fail_on}*) echo "stub: network dropped mid-install" >&2; exit 1;;' if fail_on else ""
-    stub(stub_bin, "curl", f'''
+    hermes_b64 = _b64(HERMES_INSTALLER.replace("__STUB_BIN__", str(stub_bin)))
+    tailscale_b64 = _b64(TAILSCALE_INSTALLER.replace("__STUB_BIN__", str(stub_bin)))
+    setup_b64 = _b64(SETUP_SH_SCRIPT)
+    noop_b64 = _b64(":\n")
+    stub(stub_bin, "curl", f"""
 echo "curl $*" >> "$STUB_LOG"
+out="" prev=""
+for a in "$@"; do
+  [ "$prev" = -o ] && out="$a"
+  prev="$a"
+done
 # Bodies posted via --data @- are captured so tests can check them while
 # argv (what ps would show) stays secret-free.
 case "$*" in
@@ -89,22 +140,20 @@ case "$*" in
   {fail_case}
 esac
 case "$*" in
-  *hermes-agent.nousresearch.com/install.sh*)
-    cat > "{stub_bin}/hermes" <<'EOF'
-#!/bin/sh
-echo "hermes $*" >> "$STUB_LOG"
-EOF
-    chmod +x "{stub_bin}/hermes"
-    printf ':\\n'
-    ;;
-  *setup.sh*)
-    mkdir -p "$HERMES_HOME/plugins/alans-way"
-    # The piped script records the flags bash -s hands it.
-    printf 'echo "setup.sh: $*" >> "$STUB_LOG"\\n'
-    ;;
-  *) printf ':\\n';;
+  *hermes-agent.nousresearch.com/install.sh*) payload="{hermes_b64}";;
+  *tailscale.com/install.sh*) payload="{tailscale_b64}";;
+  *setup.sh*) payload="{setup_b64}"
+    # The piped script records the flags bash -s hands it, and the sim's
+    # plugin install expects the home to exist.
+    mkdir -p "$HERMES_HOME/plugins/alans-way";;
+  *) payload="{noop_b64}";;
 esac
-''')
+if [ -n "$out" ]; then
+  printf '%s' "$payload" | base64 -d > "$out"
+else
+  printf '%s' "$payload" | base64 -d
+fi
+""")
 
 
 def tailscale_stub(stub_bin: Path, url="", backend="NeedsLogin", url_stream="stderr", up_extra=""):
@@ -173,6 +222,41 @@ class StateFileTests(unittest.TestCase):
 
 
 class InstallStepTests(unittest.TestCase):
+    def test_the_installers_run_pinned_by_checksum_and_version(self):
+        with tempfile.TemporaryDirectory() as d:
+            directory = Path(d)
+            env, log, stub_bin = fixture(directory)
+            curl_stub(stub_bin)
+            # No tailscale shim in advance: the pinned installer must run for
+            # the tailscale step to have one at all.
+            result = run(env=env)
+            self.assertEqual(result.returncode, 0)
+            calls = log.read_text(encoding="utf-8")
+            # The pins are the script's defaults: hermes at the v1.0.0 commit,
+            # tailscale by apt version.
+            self.assertIn("hermes-installer --commit 2e0157dd930767521e3f9ed1a7f61a7b59a0576d", calls)
+            self.assertIn("tailscale-installer TAILSCALE_VERSION=1.106.4", calls)
+
+    def test_a_checksum_mismatch_fails_closed_and_runs_nothing(self):
+        """What the network serves is not what the pin names: the installer
+        must never execute, and the step fails naming the mismatch."""
+        with tempfile.TemporaryDirectory() as d:
+            directory = Path(d)
+            env, log, stub_bin = fixture(directory)
+            env["ALAN_HERMES_INSTALL_SHA256"] = "0" * 64
+            curl_stub(stub_bin)
+            tailscale_stub(stub_bin, url="https://login.tailscale.com/a/abc123")
+            result = run(env=env, check=False)
+            self.assertNotEqual(result.returncode, 0)
+            bootlog = (directory / "state" / "bootstrap.log").read_text(encoding="utf-8")
+            self.assertIn("checksum mismatch", bootlog)
+            self.assertIn("refusing to run it", bootlog)
+            calls = log.read_text(encoding="utf-8")
+            self.assertNotIn("hermes-installer", calls)
+            doc = json.loads((directory / "state" / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(doc["state"], "failed")
+            self.assertEqual(doc["step"], "hermes")
+
     def test_login_url_on_stderr_is_captured_and_posted_to_the_callback(self):
         with tempfile.TemporaryDirectory() as d:
             directory = Path(d)

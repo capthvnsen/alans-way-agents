@@ -22,6 +22,16 @@ HERMES_HOME="${HERMES_HOME:-$HOME/.hermes}"
 # NousResearch/hermes-agent and drops a shim on PATH.
 HERMES_INSTALL_URL="https://hermes-agent.nousresearch.com/install.sh"
 TAILSCALE_INSTALL_URL="https://tailscale.com/install.sh"
+# curl | sh as root runs whatever the network serves that day. The installer
+# scripts are pinned by sha256 and the installs by version: hermes at the
+# v1.0.0 release commit (its installer takes --commit), tailscale by apt
+# version (its installer reads TAILSCALE_VERSION). A checksum mismatch fails
+# the step closed. Updating a pin is a deliberate, reviewed change; the env
+# overrides exist for the test suite and for operators mid-transition.
+HERMES_INSTALL_SHA256="${ALAN_HERMES_INSTALL_SHA256:-834210f073bf44b46d7831cb909287a5582de9dcad322c76e8fd7a70339faa39}"
+HERMES_INSTALL_COMMIT="${ALAN_HERMES_INSTALL_COMMIT:-2e0157dd930767521e3f9ed1a7f61a7b59a0576d}"
+TAILSCALE_INSTALL_SHA256="${ALAN_TAILSCALE_INSTALL_SHA256:-4207f322e10ad26b3054abe7c99dfb54da09843c8d0a50d0a82f8eff4972a0d1}"
+TAILSCALE_VERSION_PIN="${ALAN_TAILSCALE_VERSION:-1.106.4}"
 SETUP_URL_BASE="https://raw.githubusercontent.com/capthvnsen/alans-way-agents"
 TAILSCALE_URL_TIMEOUT="${ALAN_TAILSCALE_URL_TIMEOUT:-120}"
 WAIT_PAIRED_INTERVAL="${ALAN_WAIT_PAIRED_INTERVAL:-5}"
@@ -244,13 +254,49 @@ run_step() {
     "step_${1//-/_}"
 }
 
+# sha256_of <file> — coreutils on the Orgo Linux box, shasum on a macOS test host.
+sha256_of() {
+    if have sha256sum; then
+        sha256sum "$1" | cut -d' ' -f1
+    else
+        shasum -a 256 "$1" | cut -d' ' -f1
+    fi
+}
+
+# pinned_installer <url> <sha256> <out> — download to a file and verify the
+# pin before anything runs it; a mismatch deletes the download and fails.
+pinned_installer() {
+    local url="$1" want="$2" out="$3" got
+    if [ "$DRY_RUN" = 1 ]; then
+        log "would download $url, verify sha256 $want, then run it"
+        return 0
+    fi
+    # curl's stderr rides the install log: a dropped network mid-install is
+    # what the error state names, and argv carries no secrets here.
+    if ! curl -fsSL "$url" -o "$out" 2>>"$LOG_FILE"; then
+        # No extra line here: curl's own stderr stays the log's last line,
+        # which is what the error trap names in the state file.
+        rm -f "$out"
+        return 1
+    fi
+    got="$(sha256_of "$out")"
+    if [ "$got" != "$want" ]; then
+        rm -f "$out"
+        log "ERROR: $url checksum mismatch: got $got, pinned $want — refusing to run it"
+        return 1
+    fi
+}
+
 # --- step: hermes --------------------------------------------------------
 
 step_hermes() {
     if have hermes; then
         log "hermes already installed: $(command -v hermes)"
     else
-        run_sh "curl -fsSL '$HERMES_INSTALL_URL' | bash"
+        local inst="$STATE_DIR/.hermes-install.$$.sh"
+        pinned_installer "$HERMES_INSTALL_URL" "$HERMES_INSTALL_SHA256" "$inst" || return 1
+        run bash "$inst" --commit "$HERMES_INSTALL_COMMIT"
+        rm -f "$inst"
     fi
     if ! have supervisorctl; then
         log "supervisorctl not found: Orgo computers run supervisord, so this does not look like one"
@@ -422,7 +468,10 @@ step_tailscale() {
     if have tailscale; then
         log "tailscale already installed: $(command -v tailscale)"
     else
-        run_sh "curl -fsSL '$TAILSCALE_INSTALL_URL' | sh"
+        local inst="$STATE_DIR/.tailscale-install.$$.sh"
+        pinned_installer "$TAILSCALE_INSTALL_URL" "$TAILSCALE_INSTALL_SHA256" "$inst" || return 1
+        run env "TAILSCALE_VERSION=$TAILSCALE_VERSION_PIN" sh "$inst"
+        rm -f "$inst"
     fi
     tailscaled_conf
     sshd_conf
