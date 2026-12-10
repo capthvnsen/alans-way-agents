@@ -136,6 +136,62 @@ class ReceiverTests(unittest.TestCase):
         self.assertIsNone(self.policy('terminal'))  # human reply is ordinary
 
 
+    def test_read_only_imports_refuse_browser_control_at_the_write_point(self):
+        """The mode is enforced where a write would happen, not just in the
+        prompt: a read_only ask keeps every read tool but browser open/action/
+        close are refused with a message that says why; draft_only keeps them."""
+        # read_only: browser control blocked, reads open
+        self.enqueue(mode='read_only')
+        self.assertEqual(self.cross.receive_once(), 'sent')
+        prompt, key = self.ctx.sent[-1]
+        self.assertIn('read-only', prompt)
+        with patch.object(P, 'caller_session_key', return_value=self.key):
+            self.cross.on_turn_start(user_message=prompt, **self.kw)
+        for name in ('cua_alans_way_open', 'cua_alans_way_action', 'cua_alans_way_close',
+                     'mcp__workspace_browser__cua_alans_way_action'):
+            with self.subTest(tool=name):
+                refusal = self.policy(name)
+                self.assertEqual(refusal['action'], 'block')
+                self.assertIn('read-only', refusal['message'])
+        for name in ('web_search', 'web_extract', 'cua_alans_way_snapshot',
+                     'cua_alans_way_screenshot', 'mcp__workspace_browser__cua_alans_way_snapshot'):
+            with self.subTest(tool=name):
+                self.assertIsNone(self.policy(name))
+        self.assertEqual(self.policy('terminal')['action'], 'block')
+        self.cross.on_session_end(**self.kw)
+
+    def test_draft_only_imports_keep_browser_control(self):
+        self.start_import()
+        for name in ('cua_alans_way_open', 'cua_alans_way_action',
+                     'mcp__workspace_browser__cua_alans_way_action'):
+            with self.subTest(tool=name):
+                self.assertIsNone(self.policy(name))
+        self.assertEqual(self.policy('terminal')['action'], 'block')
+
+    def test_a_lock_without_a_mode_fails_closed_to_read_only(self):
+        """Locks written before the mode was recorded — or with a corrupt or
+        unknown mode — must never become the more permissive one."""
+        self.enqueue(mode='draft_only')
+        self.assertEqual(self.cross.receive_once(), 'sent')
+        prompt, key = self.ctx.sent[-1]
+        import hashlib
+        lock = (self.root / 'profiles' / 'specialist' / 'locks'
+                / (hashlib.sha256(self.key.encode()).hexdigest() + '.json'))
+        record = json.loads(lock.read_text())
+        self.assertEqual(record['mode'], 'draft_only')
+        with patch.object(P, 'caller_session_key', return_value=self.key):
+            self.cross.on_turn_start(user_message=prompt, **self.kw)
+        self.assertIsNone(self.policy('cua_alans_way_action'))
+        for rewrite in ({k: v for k, v in record.items() if k != 'mode'},
+                        {**record, 'mode': 'send'}, {**record, 'mode': True}):
+            lock.write_text(json.dumps(rewrite))
+            with self.subTest(rewrite=rewrite.get('mode', '<absent>')):
+                refusal = self.policy('cua_alans_way_action')
+                self.assertEqual(refusal['action'], 'block')
+                self.assertIn('read-only', refusal['message'])
+                # Reads stay open either way.
+                self.assertIsNone(self.policy('web_search'))
+
     def test_envelope_strict_validation_and_queue_budget(self):
         for changes in ({'mode': 'send'}, {'ask': 'x' * 801}, {'depth': 2}, {'target': '../other'},
                         {'target': 'primary'}, {'target': 'unknown'}, {'checkin_id': 'bad'}):
@@ -604,11 +660,13 @@ class DurableLockTests(unittest.TestCase):
         self.addCleanup(self.cross.close)
         self.assertEqual(self.policy('terminal')['action'], 'block')
 
-    def test_lock_is_durable_before_inject_and_contains_only_identity_and_time(self):
+    def test_lock_is_durable_before_inject_and_contains_only_identity_mode_and_time(self):
+        # The mode is enforcement metadata, not task data: the ask text and
+        # evidence ids still never touch the lock.
         ask_id = self.enqueue()
         def inject(*args, **kwargs):
             record = json.loads(self.locks()[0].read_text())
-            self.assertEqual(record, {'session_key': self.key, 'ask_id': ask_id,
+            self.assertEqual(record, {'session_key': self.key, 'ask_id': ask_id, 'mode': 'draft_only',
                 'created_at': C.stamp(self.now), 'expires_at': C.stamp(self.now + timedelta(minutes=30))})
             self.assertEqual(self.locks()[0].stem, C.hashlib.sha256(self.key.encode()).hexdigest())
             self.assertEqual(self.locks()[0].stat().st_mode & 0o777, 0o600)
