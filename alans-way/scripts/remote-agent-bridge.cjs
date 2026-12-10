@@ -15,11 +15,14 @@
 //   ALANS_WAY_REMOTE_BRIDGE_TOKEN       the token itself; at least 32 chars
 //   ALANS_WAY_REMOTE_BRIDGE_HOST        bind address (default 127.0.0.1)
 //   ALANS_WAY_REMOTE_BRIDGE_PORT        port (default 8790)
+//   ALANS_WAY_REMOTE_BRIDGE_TLS_CERT_FILE / _KEY_FILE  serve TLS; required
+//                                                     outside loopback/tailnet
 // Usage: node remote-agent-bridge.cjs --bot-id ID [--bot-name NAME] [router flags]
 const { spawn } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
+const https = require('node:https');
 const net = require('node:net');
 const path = require('node:path');
 const { StringDecoder } = require('node:string_decoder');
@@ -49,13 +52,32 @@ function readToken(env) {
   return crypto.createHash('sha256').update(token).digest();
 }
 
-// Loopback, RFC 1918, CGNAT (tailnet) and IPv6 unique-local addresses only.
-function privateAddress(host) {
-  if (net.isIPv4(host)) {
-    const [a, b] = host.split('.').map(Number);
-    return a === 127 || a === 10 || (a === 172 && b >= 16 && b < 32) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b < 128);
+function loopbackAddress(host) {
+  return host === 'localhost' || host === '::1' || (net.isIPv4(host) && host.split('.').map(Number)[0] === 127);
+}
+
+// Tailscale's carrier-grade-NAT range is end-to-end encrypted even though the
+// bridge itself speaks plain HTTP. Build the octets in the check rather than
+// spelling out example tailnet addresses in tests or docs.
+function tailnetAddress(host) {
+  if (!net.isIPv4(host)) return false;
+  const [a, b] = host.split('.').map(Number);
+  return a === 100 && b >= 64 && b < 128;
+}
+
+function tlsOptions(env) {
+  const certFile = env.ALANS_WAY_REMOTE_BRIDGE_TLS_CERT_FILE;
+  const keyFile = env.ALANS_WAY_REMOTE_BRIDGE_TLS_KEY_FILE;
+  if (!certFile && !keyFile) return null;
+  if (!certFile || !keyFile) fail('TLS needs both ALANS_WAY_REMOTE_BRIDGE_TLS_CERT_FILE and _KEY_FILE');
+  let stat;
+  try { stat = fs.statSync(keyFile); } catch (e) { fail(`cannot read the TLS key file (${e.code})`); }
+  if (stat.mode & 0o077) fail('the TLS key file must not be readable by group or others (chmod 600)');
+  try {
+    return { cert: fs.readFileSync(certFile), key: fs.readFileSync(keyFile) };
+  } catch (e) {
+    fail(`cannot read the TLS files (${e.code})`);
   }
-  return net.isIPv6(host) && (host === '::1' || /^f[cd]/i.test(host));
 }
 
 function authorized(req, digest) {
@@ -123,14 +145,17 @@ function main() {
   if (env.ALANS_WAY_REMOTE_BRIDGE !== '1') fail('disabled; set ALANS_WAY_REMOTE_BRIDGE=1 to start it');
   const digest = readToken(env);
   const host = env.ALANS_WAY_REMOTE_BRIDGE_HOST || '127.0.0.1';
-  if (!privateAddress(host)) fail(`refusing to listen on ${host}: use loopback or a private interface address`);
+  const tls = tlsOptions(env);
+  if (!tls && !loopbackAddress(host) && !tailnetAddress(host)) {
+    fail(`refusing to listen on ${host} with a plaintext bearer token: use loopback, a tailnet address, or TLS`);
+  }
   const port = Number(env.ALANS_WAY_REMOTE_BRIDGE_PORT || 8790);
   const childEnv = { ...env };
   for (const name of SECRET_ENV) delete childEnv[name];
   const routerArgs = process.argv.slice(2);
   const sessions = new Map();
 
-  const server = http.createServer((req, res) => {
+  const listener = (req, res) => {
     if (req.url.split('?')[0] !== '/mcp') return send(res, 404, rpcError(null, -32600, 'Not found'));
     if (!authorized(req, digest)) return send(res, 401, rpcError(null, -32600, 'Unauthorized'), { 'WWW-Authenticate': 'Bearer' });
     const sessionId = req.headers['mcp-session-id'];
@@ -193,11 +218,12 @@ function main() {
       });
       session.write(msg);
     });
-  });
+  };
+  const server = tls ? https.createServer(tls, listener) : http.createServer(listener);
   server.requestTimeout = REPLY_MS + 10000;
   server.listen(port, host, () => {
     const { address, port: bound } = server.address();
-    process.stderr.write(`remote-agent-bridge: listening on http://${net.isIPv6(address) ? `[${address}]` : address}:${bound}/mcp\n`);
+    process.stderr.write(`remote-agent-bridge: listening on ${tls ? 'https' : 'http'}://${net.isIPv6(address) ? `[${address}]` : address}:${bound}/mcp\n`);
   });
   server.on('error', e => fail(`cannot listen: ${e.message}`));
   const stop = () => {

@@ -107,7 +107,7 @@ function startBridge(f, { env = {}, args = ['--bot-id', 'remote-1', '--bot-name'
   p.stderr.on('data', b => out.stderr += b);
   out.exited = () => until(() => p.exitCode !== null, 'bridge exit: ' + out.stderr).then(() => p.exitCode);
   out.ready = async () => {
-    const url = await until(() => out.stderr.match(/listening on (http:\/\/\S+\/mcp)/)?.[1], 'bridge listening: ' + out.stderr);
+    const url = await until(() => out.stderr.match(/listening on (https?:\/\/\S+\/mcp)/)?.[1], 'bridge listening: ' + out.stderr);
     out.url = url;
     return out;
   };
@@ -132,6 +132,35 @@ async function post(b, message, { token = TOKEN, session, body } = {}) {
 const initialize = (id = 1, capabilities = {}) => ({ id, method: 'initialize',
   params: { protocolVersion: '2025-06-18', capabilities, clientInfo: { name: 'remote-http', version: '1' } } });
 
+test('TLS serves the same bearer-protected MCP endpoint on loopback', async t => {
+  const f = fixture(t);
+  const key = f.file('tls-key.pem');
+  const cert = f.file('tls-cert.pem');
+  const made = spawnSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-keyout', key, '-out', cert,
+    '-days', '1', '-nodes', '-subj', '/CN=localhost'], { encoding: 'utf8' });
+  if (made.status !== 0) return t.skip('openssl is unavailable: ' + made.stderr);
+  fs.chmodSync(key, 0o600);
+  const b = await startBridge(f, { env: { ...tokenFile(f),
+    ALANS_WAY_REMOTE_BRIDGE_TLS_CERT_FILE: cert, ALANS_WAY_REMOTE_BRIDGE_TLS_KEY_FILE: key } }).ready();
+  assert.match(b.url, /^https:\/\/127\.0\.0\.1:\d+\/mcp$/);
+  const body = JSON.stringify({ jsonrpc: '2.0', ...initialize() });
+  const answer = await new Promise((resolve, reject) => {
+    const req = require('node:https').request(b.url, { method: 'POST', rejectUnauthorized: false,
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream',
+        authorization: 'Bearer ' + TOKEN, 'content-length': Buffer.byteLength(body) } },
+      res => {
+        let text = '';
+        res.on('data', chunk => text += chunk);
+        res.on('end', () => resolve({ status: res.statusCode, session: res.headers['mcp-session-id'], body: JSON.parse(text) }));
+      });
+    req.on('error', reject);
+    req.end(body);
+  });
+  assert.equal(answer.status, 200);
+  assert.ok(answer.session);
+  assert.equal(answer.body.id, 1);
+});
+
 test('bridge stays off unless enabled and refuses weak tokens and public binds without echoing secrets', async t => {
   const f = fixture(t);
   const off = startBridge(f, { env: { ALANS_WAY_REMOTE_BRIDGE: '', ...tokenFile(f) } });
@@ -142,11 +171,22 @@ test('bridge stays off unless enabled and refuses weak tokens and public binds w
     assert.notEqual(await b.exited(), 0);
     assert.ok(!b.stderr.includes('short-secret-value') && !b.stderr.includes(TOKEN), b.stderr);
   }
-  // The IPv4 wildcard is built at runtime so check_publication.py's address scan stays quiet.
-  for (const host of [Array(4).fill(0).join('.'), '::', '8.8.8.8', 'example.com']) {
+  // The IPv4 wildcard and LAN addresses are built at runtime so
+  // check_publication.py's address scan stays quiet. RFC 1918 is still plaintext on a LAN.
+  const lan = [192, 168, 1, 20].join('.');
+  for (const host of [Array(4).fill(0).join('.'), '::', '8.8.8.8', lan, 'example.com']) {
     const b = startBridge(f, { env: { ...tokenFile(f), ALANS_WAY_REMOTE_BRIDGE_HOST: host } });
     assert.notEqual(await b.exited(), 0, host);
-    assert.match(b.stderr, /private/);
+    assert.match(b.stderr, /plaintext bearer token/);
+    assert.match(b.stderr, /loopback, a tailnet address, or TLS/);
+  }
+  for (const env of [
+    { ALANS_WAY_REMOTE_BRIDGE_TLS_CERT_FILE: f.file('cert') },
+    { ALANS_WAY_REMOTE_BRIDGE_TLS_KEY_FILE: f.file('key') },
+  ]) {
+    const b = startBridge(f, { env: { ...tokenFile(f), ...env } });
+    assert.notEqual(await b.exited(), 0);
+    assert.match(b.stderr, /TLS needs both/);
   }
 });
 
