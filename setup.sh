@@ -2355,13 +2355,15 @@ if [ "$SKIP_BROWSER" = 0 ]; then
     warn "CDP port $CDP_PORT is already in use: if that listener is not the managed browser itself, choose a different port"
   fi
   CFG_EXISTED=0; [ ! -f "$DATA_DIR/config.json" ] || CFG_EXISTED=1
+  json_quote() { python3 -c 'import json, sys; print(json.dumps(sys.argv[1]), end="")' "$1"; }
+  _user_data_arg="--user-data-dir=$(wpath "$PROFILE_DIR")"
   write_if_changed "$DATA_DIR/config.json" backup <<EOF
 {
   "port": 9465,
   "cdpUrl": "http://127.0.0.1:$CDP_PORT",
-  "browserCommand": "$(wpath "$CHROMIUM")",
+  "browserCommand": $(json_quote "$(wpath "$CHROMIUM")"),
   "browserArgs": [
-$NO_SANDBOX    "--user-data-dir=$(wpath "$PROFILE_DIR")",
+$NO_SANDBOX    $(json_quote "$_user_data_arg"),
     "--remote-debugging-port=$CDP_PORT",
     "--remote-debugging-address=127.0.0.1",
     "--no-first-run",
@@ -2575,8 +2577,8 @@ After=network.target$XVFB_AFTER
 [Service]
 Type=simple
 $UNIT_USER
-Environment=DISPLAY=$BROWSER_DISPLAY
-Environment=HERMES_VPS_BROWSER_DATA=$DATA_DIR
+Environment=DISPLAY="$BROWSER_DISPLAY"
+Environment=HERMES_VPS_BROWSER_DATA="$DATA_DIR"
 ${OVERSEER_UNIT_ENV}
 $3
 ExecStart=$NODE_BIN $2
@@ -2668,7 +2670,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=$MAC_WATCH_USER
-Environment=PATH=$(dirname "$NODE_BIN"):/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=PATH="$(dirname "$NODE_BIN"):/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 EnvironmentFile=$WATCH_ENV_DIR/mac-watch.env
 ExecStart=$NODE_BIN $(router_script) --watch --interval 10
 Restart=always
@@ -2709,6 +2711,10 @@ EOF
   fi
   fi
 
+
+# xml_escape <string> — text going into a plist is markup there.
+xml_escape() { python3 -c 'import sys; from xml.sax.saxutils import escape; print(escape(sys.argv[1]), end="")' "$1"; }
+
   # mac-watch as a per-user LaunchAgent on a macOS guest. The router's darwin
   # default state file matches the --state-file below.
   if [ "$GUEST_OS" = Darwin ] && [ "$SKIP_SERVICES" = 0 ] && [ -n "$MAC_SSH" ]; then
@@ -2724,22 +2730,22 @@ EOF
 	<string>com.alans-way.mac-watch</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>$(command -v node || echo /usr/local/bin/node)</string>
-		<string>$(router_script)</string>
+		<string>$(xml_escape "$(command -v node || echo /usr/local/bin/node)")</string>
+		<string>$(xml_escape "$(router_script)")</string>
 		<string>--watch</string>
 		<string>--interval</string>
 		<string>10</string>
 		<string>--state-file</string>
-		<string>$WATCH_STATE</string>
+		<string>$(xml_escape "$WATCH_STATE")</string>
 	</array>
 	<key>EnvironmentVariables</key>
 	<dict>
 		<key>HERMES_WORKSPACE_MAC_SSH</key>
-		<string>$MAC_SSH</string>
+		<string>$(xml_escape "$MAC_SSH")</string>
 		<key>HERMES_WORKSPACE_HOST_OS</key>
-		<string>$HOST_OS</string>
+		<string>$(xml_escape "$HOST_OS")</string>
 		<key>PATH</key>
-		<string>$(dirname "$(command -v node || echo /usr/local/bin/node)"):/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+		<string>$(xml_escape "$(dirname "$(command -v node || echo /usr/local/bin/node)"):/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")</string>
 	</dict>
 	<key>KeepAlive</key>
 	<true/>
@@ -2862,8 +2868,9 @@ workspace_for_profile() {
   if [ "$MAC_SSH_SET" = 1 ]; then set -- "$@" --mac-ssh "${MAC_SSH:-none}"; fi
   [ "$HOST_OS_SET" = 1 ] && set -- "$@" --host-os "$HOST_OS"
   # The router runs the copy Hermes loaded (the catalog install's own script),
-  # not a possibly newer clone of this repo.
-  set -- "$@" --router "$(router_script)"
+  # not a possibly newer clone of this repo. The node the installer found goes
+  # with it: the gateway's service PATH is too sparse for a bare `node`.
+  set -- "$@" --router "$(router_script)" --node "$(command -v node 2>/dev/null || echo node)"
   # Exposing the raw desktop-input tool is the manual opt-in for a Hermes
   # without the computer-use provider API. With the API, desktop input goes
   # only through the gated computer_use provider, so the tool stays excluded.

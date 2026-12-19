@@ -23,7 +23,7 @@
 # host ssh hop and app API, the local VPS browser host, and the managed block.
 set -eu
 
-BOT_ID="" BOT_NAME="" MAC_SSH="" HOST_OS="" ROUTER="" CONFIG="" PROFILE="" VERIFY=0 ALLOW_DESKTOP=0
+BOT_ID="" BOT_NAME="" MAC_SSH="" HOST_OS="" ROUTER="" CONFIG="" PROFILE="" VERIFY=0 ALLOW_DESKTOP=0 NODE_BIN=""
 MAC_SSH_SET=0 HOST_OS_SET=0
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -32,6 +32,7 @@ while [ $# -gt 0 ]; do
     --mac-ssh) MAC_SSH="$2"; MAC_SSH_SET=1; shift 2;;
     --host-os) HOST_OS="$2"; HOST_OS_SET=1; shift 2;;
     --router) ROUTER="$2"; shift 2;;
+    --node) NODE_BIN="$2"; shift 2;;
     --config) CONFIG="$2"; shift 2;;
     --profile) PROFILE="$2"; shift 2;;
     --verify) VERIFY=1; shift;;
@@ -46,12 +47,16 @@ if [ -n "$PROFILE" ] && [ -n "$CONFIG" ]; then
   exit 2
 fi
 [ -n "$ROUTER" ] || ROUTER="$(cd "$(dirname "$0")/alans-way/scripts" && pwd)/workspace-router.cjs"
+# A bare `node` command re-resolves on whatever PATH the gateway's service
+# environment happens to have; the block pins the node the installer found.
+[ -n "$NODE_BIN" ] || NODE_BIN="$(command -v node 2>/dev/null || echo node)"
 # Git Bash on native Windows: the router path goes into config.yaml for Hermes
 # and node, which want C:/ paths, and ssh is the native OpenSSH the router uses.
 SSH=ssh HERMES_HOME_DEFAULT="$HOME/.hermes"
 case "$(uname -s 2>/dev/null)" in
   MINGW*|MSYS*|CYGWIN*)
     ROUTER="$(cygpath -m "$ROUTER")"
+    case "$NODE_BIN" in node) ;; *) NODE_BIN="$(cygpath -m "$NODE_BIN")";; esac
     HERMES_HOME_DEFAULT="$(cygpath -m "${LOCALAPPDATA:-$HOME/AppData/Local}")/hermes"
     _native="$(cygpath -u "${SYSTEMROOT:-${WINDIR:-C:/Windows}}")/System32/OpenSSH/ssh.exe"
     [ ! -x "$_native" ] || SSH="$_native";;
@@ -311,7 +316,7 @@ block() {
   cat <<EOF
 $MARK_BEGIN
   workspace_browser:
-    command: "node"
+    command: $(yaml_quote "$NODE_BIN")
     args:
       - $(yaml_quote "$ROUTER")
       - --bot-id

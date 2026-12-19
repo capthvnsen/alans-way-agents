@@ -63,6 +63,30 @@ class PrintModeTests(unittest.TestCase):
         self.assertIn('- "Scout \\"The Bot\\""', out)
         self.assertIn('HERMES_WORKSPACE_MAC_SSH: "user@mac.local"', out)
 
+    def test_the_block_pins_the_node_the_installer_resolved(self):
+        # A bare `node` re-resolves on the gateway's sparse service PATH; the
+        # block carries the absolute path instead.
+        out = run("--bot-id", "bot_123").stdout
+        node = shutil.which("node")
+        if node:
+            self.assertIn('command: "%s"' % node, out)
+        result = run("--bot-id", "bot_123", "--node", "/custom/node")
+        self.assertIn('command: "/custom/node"', result.stdout)
+
+    def test_a_rerun_replaces_a_block_whose_command_is_an_absolute_node(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        config = Path(directory.name) / "config.yaml"
+        config.write_text("mcp_servers:\n", encoding="utf-8")
+        run("--bot-id", "42", "--config", str(config), "--node", "/custom/node")
+        first = config.read_text(encoding="utf-8")
+        self.assertIn('/custom/node', first)
+        run("--bot-id", "43", "--config", str(config), "--node", "/custom/node")
+        second = config.read_text(encoding="utf-8")
+        self.assertIn('- "43"', second)
+        self.assertEqual(second.count("workspace_browser:"), 1)
+        self.assertEqual(second.count("/custom/node"), 1)
+
     def test_tool_timeout_outlasts_the_connector_action_budget(self):
         out = run("--bot-id", "bot_123").stdout
         # browser-mcp allows 90s for an action; Hermes must not cut it off first.
@@ -352,7 +376,8 @@ class MappingShapeTests(unittest.TestCase):
                   "        args:\n            - /x/workspace-router.cjs\nagent:\n  x: 1\n")
         _, text, _ = self.apply(before)
         self.assertEqual(servers(text), (["workspace_browser", "keepme"], 4))
-        self.assertIn("    workspace_browser:\n      command: \"node\"\n      args:\n        - ", text)
+        node = shutil.which("node") or "node"
+        self.assertIn('    workspace_browser:\n      command: "%s"\n      args:\n        - ' % node, text)
         self.assertIn("      env:\n        HERMES_WORKSPACE_MAC_SSH", text)
         self.assertIn("    keepme:\n        command: node\nagent:\n  x: 1\n", text)
 

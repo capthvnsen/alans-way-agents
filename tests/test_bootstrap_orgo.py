@@ -333,6 +333,45 @@ class InstallStepTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0)
             self.assertIn("https://login.tailscale.com/a/zz99", result.stdout)
 
+    def test_a_rerun_kills_only_the_previous_runs_parked_tailscale_up(self):
+        """The re-run races the parked `tailscale up` of the previous attempt.
+        The pidfile names exactly that process: no pattern kill that could
+        match a user's own tailscale or a concurrent run."""
+        with tempfile.TemporaryDirectory() as d:
+            directory = Path(d)
+            env, log, stub_bin = fixture(directory)
+            curl_stub(stub_bin)
+            # `tailscale up --timeout=0` prints the login URL and then parks
+            # waiting for pairing — the re-run below is what races it.
+            stub(stub_bin, "tailscale", '''
+case "$1" in
+  status) printf '{"BackendState":"NeedsLogin"}\\n' ;;
+  up)
+    echo "tailscale $*" >> "$STUB_LOG"
+    echo "https://login.tailscale.com/a/abc123" >&2
+    sleep 60
+    ;;
+esac
+exit 0
+''')
+            result = run(env=env)
+            self.assertEqual(result.returncode, 0)
+            pidfile = directory / "state" / ".tailscale-login.pid"
+            first_pid = int(pidfile.read_text(encoding="utf-8"))
+            os.kill(first_pid, 0)  # still parked waiting for login
+            calls = log.read_text(encoding="utf-8")
+            self.assertNotIn("pkill", calls)
+            # The re-run kills exactly that pid and parks its own.
+            result = run(env=env)
+            self.assertEqual(result.returncode, 0)
+            second_pid = int(pidfile.read_text(encoding="utf-8"))
+            self.assertNotEqual(first_pid, second_pid)
+            with self.assertRaises(ProcessLookupError):
+                os.kill(first_pid, 0)
+            os.kill(second_pid, 0)
+            self.assertNotIn("pkill", log.read_text(encoding="utf-8"))
+            os.kill(second_pid, 9)
+
     def test_no_login_url_within_the_timeout_marks_the_run_failed(self):
         with tempfile.TemporaryDirectory() as d:
             directory = Path(d)

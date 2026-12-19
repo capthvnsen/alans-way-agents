@@ -635,13 +635,27 @@ capture_login_url() {
         return 0
     fi
     # A re-run can otherwise race a `tailscale up` from the previous attempt
-    # that is still parked waiting for login.
-    if have pkill; then
-        run pkill -f 'tailscale up --hostname' || true
+    # that is still parked waiting for login. The pidfile — never a pattern —
+    # says which process that was: pkill -f would match a user's own
+    # `tailscale up` or a concurrent run of this script just the same.
+    local pidfile="$STATE_DIR/.tailscale-login.pid" prev="" prev_args=""
+    if [ -f "$pidfile" ]; then
+        prev="$(cat "$pidfile" 2>/dev/null || true)"
+        case "$prev" in
+            *[!0-9]*|"") ;;
+            *)
+                prev_args="$(ps -p "$prev" -o args= 2>/dev/null || true)"
+                case "$prev_args" in
+                    *"tailscale up"*) run kill "$prev" 2>/dev/null || true;;
+                esac;;
+        esac
+        rm -f "$pidfile"
     fi
     local up_log="$STATE_DIR/.tailscale-up.$$.log"
     tailscale up --hostname "$host" --timeout=0 </dev/null >"$up_log" 2>&1 &
-    local pid=$! deadline=$(( $(date +%s) + TAILSCALE_URL_TIMEOUT )) url=""
+    local pid=$!
+    if [ "$DRY_RUN" = 0 ]; then printf '%s' "$pid" >"$pidfile"; fi
+    local deadline=$(( $(date +%s) + TAILSCALE_URL_TIMEOUT )) url=""
     while [ "$(date +%s)" -lt "$deadline" ]; do
         url="$(grep -oE "$LOGIN_URL_RE" "$up_log" 2>/dev/null | head -n 1 || true)"
         [ -n "$url" ] && break
@@ -649,7 +663,7 @@ capture_login_url() {
             sleep 1
             url="$(grep -oE "$LOGIN_URL_RE" "$up_log" 2>/dev/null | head -n 1 || true)"
             [ -n "$url" ] && break
-            rm -f "$up_log"
+            rm -f "$up_log" "$pidfile"
             log "tailscale up exited without printing a login URL"
             return 1
         fi
@@ -657,7 +671,7 @@ capture_login_url() {
     done
     if [ -z "$url" ]; then
         kill "$pid" 2>/dev/null || true
-        rm -f "$up_log"
+        rm -f "$up_log" "$pidfile"
         log "no Tailscale login URL within ${TAILSCALE_URL_TIMEOUT}s"
         return 1
     fi
